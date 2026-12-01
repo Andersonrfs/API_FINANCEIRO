@@ -28,6 +28,16 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// Erro do banco: o detalhe (tabela, permissao, SQL) fica so no log do servidor.
+// O cliente recebe uma mensagem propria, sem nada interno.
+function responderErroBanco(res, onde, erro) {
+  console.error(`[${onde}]`, erro);
+  return res.status(500).json({
+    erro: "erro_no_banco",
+    mensagem: "Nao foi possivel acessar os dados agora. Tente novamente em instantes.",
+  });
+}
+
 const app = express();
 app.use(express.json());
 
@@ -139,9 +149,7 @@ app.post("/lancamentos", async (req, res) => {
     }
 
     if (conta.error || categoria.error) {
-      const erroConsulta = conta.error || categoria.error;
-      console.error(erroConsulta);
-      return res.status(500).json({ erro: erroConsulta.message });
+      return responderErroBanco(res, "POST /lancamentos: conta/categoria", conta.error || categoria.error);
     }
 
     const camposDoDono = [];
@@ -175,14 +183,87 @@ app.post("/lancamentos", async (req, res) => {
       .single();
 
     if (error) {
-      console.error(error);
-      return res.status(500).json({ erro: error.message });
+      return responderErroBanco(res, "POST /lancamentos: insert", error);
     }
 
     res.status(201).json({ criado: true, lancamento_id: criado.id });
   } catch (falha) {
-    console.error(falha);
-    res.status(500).json({ erro: falha.message || "erro_interno" });
+    return responderErroBanco(res, "POST /lancamentos: excecao", falha);
+  }
+});
+
+// Mes no formato AAAA-MM, com mes de 01 a 12. Devolve o periodo [inicio, fim).
+function periodoDoMes(mes) {
+  if (typeof mes !== "string" || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) return null;
+  const [ano, numero] = mes.split("-").map(Number);
+  const seguinte = numero === 12 ? `${ano + 1}-01` : `${ano}-${String(numero + 1).padStart(2, "0")}`;
+  return { inicio: `${mes}-01`, fim: `${seguinte}-01` };
+}
+
+// Soma em centavos para nao acumular erro de ponto flutuante.
+const emCentavos = (valor) => Math.round(Number(valor) * 100);
+
+// O Supabase devolve no maximo 1000 linhas por pedido: busca em paginas.
+const TAMANHO_PAGINA = 1000;
+
+app.get("/transacoes", async (req, res) => {
+  const usuarioId =
+    typeof req.query.usuario_id === "string"
+      ? req.query.usuario_id.replace(/[\u200B-\u200D\uFEFF]/g, "").trim().toLowerCase()
+      : "";
+  const periodo = periodoDoMes(req.query.mes);
+
+  const campos = [];
+  if (!UUID.test(usuarioId)) campos.push("usuario_id");
+  if (!periodo) campos.push("mes");
+  if (campos.length > 0) {
+    return res.status(400).json({
+      erro: "parametros_invalidos",
+      campos,
+      exemplo: "/transacoes?mes=2025-05&usuario_id=<uuid>",
+    });
+  }
+
+  try {
+    const lancamentos = [];
+    for (let inicio = 0; ; inicio += TAMANHO_PAGINA) {
+      const { data, error } = await supabase
+        .from("lancamentos")
+        .select("id, data, tipo, valor, descricao, conta_id, categoria_codigo, situacao")
+        .eq("user_id", usuarioId)
+        .gte("data", periodo.inicio)
+        .lt("data", periodo.fim)
+        .order("data", { ascending: true })
+        .order("id", { ascending: true })
+        .range(inicio, inicio + TAMANHO_PAGINA - 1);
+
+      if (error) return responderErroBanco(res, "GET /transacoes", error);
+      lancamentos.push(...data);
+      if (data.length < TAMANHO_PAGINA) break;
+    }
+
+    // Como no app: so o confirmado conta no total; o previsto ainda nao aconteceu.
+    const centavos = { entrada: 0, saida: 0 };
+    const previstos = { entrada: 0, saida: 0 };
+    for (const l of lancamentos) {
+      const alvo = l.situacao === "previsto" ? previstos : centavos;
+      alvo[l.tipo] += emCentavos(l.valor);
+    }
+
+    res.status(200).json({
+      mes: req.query.mes,
+      usuario_id: usuarioId,
+      quantidade: lancamentos.length,
+      totais: {
+        entrada: centavos.entrada / 100,
+        saida: centavos.saida / 100,
+        saldo: (centavos.entrada - centavos.saida) / 100,
+      },
+      previstos: { entrada: previstos.entrada / 100, saida: previstos.saida / 100 },
+      lancamentos: lancamentos.map((l) => ({ ...l, valor: Number(l.valor) })),
+    });
+  } catch (falha) {
+    return responderErroBanco(res, "GET /transacoes: excecao", falha);
   }
 });
 

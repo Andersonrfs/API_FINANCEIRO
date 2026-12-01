@@ -68,7 +68,7 @@ O lançamento entra com `situacao = 'confirmado'`, o padrão da tabela.
 | Conta ou categoria inexistente ou de outra pessoa (ou `usuario_id` que não existe) | **400** `{ "erro": "campos_invalidos", "campos": ["conta_id", "categoria_codigo"] }`, só com os que falharam |
 | `tipo` diferente do tipo da categoria | **400** `{ "erro": "tipo_diferente_da_categoria", "tipo_da_categoria": "entrada" }` |
 | Corpo que não é JSON válido | **400** `{ "erro": "json_invalido" }` |
-| O Supabase devolveu erro ou não respondeu | **500** `{ "erro": "<mensagem do Supabase>" }`. Nada foi gravado. |
+| O Supabase devolveu erro ou não respondeu | **500** `{ "erro": "erro_no_banco", "mensagem": "..." }`. Nada foi gravado. |
 
 ### Ordem das verificações
 
@@ -76,3 +76,47 @@ O lançamento entra com `situacao = 'confirmado'`, o padrão da tabela.
 2. Conta e categoria do `usuario_id` (400 `campos_invalidos`). São as mesmas regras do app Next.js.
 3. Tipo do lançamento igual ao tipo da categoria (400 `tipo_diferente_da_categoria`).
 4. Insert.
+
+## GET /transacoes
+
+Lançamentos de uma pessoa num mês, com os totais por tipo. Sem autenticação, como o `POST`.
+
+### Entrada
+
+`GET /transacoes?mes=2025-05&usuario_id=<uuid>`
+
+| Parâmetro | Regra |
+|---|---|
+| `mes` | `AAAA-MM`, com mês de `01` a `12`. Recusa `2025-13`, `05/2025`, `2025-05-01` e o parâmetro repetido. |
+| `usuario_id` | UUID da pessoa, como no `POST`. O "usuário 1" dos dados antigos é a Claudia. |
+
+### Saída
+
+**200**:
+
+```json
+{
+  "mes": "2025-05",
+  "usuario_id": "00000000-0000-4000-8000-000000000001",
+  "quantidade": 2,
+  "totais": { "entrada": 5000, "saida": 1250.8, "saldo": 3749.2 },
+  "previstos": { "entrada": 0, "saida": 300 },
+  "lancamentos": [
+    { "id": 1, "data": "2025-05-20", "tipo": "saida", "valor": 1250.8, "descricao": "mercado",
+      "conta_id": 1, "categoria_codigo": "01", "situacao": "confirmado" }
+  ]
+}
+```
+
+- `lancamentos` vem em ordem de data e depois de `id`, com todos os do mês (inclusive mais de 1000).
+- `totais` soma só os lançamentos `confirmado`, como o saldo do app. Os `previsto` aparecem na lista e somados à parte em `previstos`.
+- Um mês sem lançamentos devolve 200 com a lista vazia e os totais zerados.
+
+| Situação | Resposta |
+|---|---|
+| `mes` ou `usuario_id` ausente ou fora do formato | **400** `{ "erro": "parametros_invalidos", "campos": [...], "exemplo": "..." }` |
+| O Supabase devolveu erro ou não respondeu | **500** `{ "erro": "erro_no_banco", "mensagem": "..." }` |
+
+## Erros do banco
+
+Nenhuma resposta 500 repete a mensagem do Supabase. O detalhe (tabela, permissão, SQL) vai só para o log do servidor, com a rota onde aconteceu.
