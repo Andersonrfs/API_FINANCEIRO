@@ -1,13 +1,11 @@
 const path = require("path");
 require("dotenv").config({ path: path.join(__dirname, ".env"), quiet: true });
 
-const crypto = require("crypto");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
-const API_KEY = process.env.API_KEY;
 const PORT = process.env.PORT || 3000;
 
 if (!SUPABASE_URL || !SUPABASE_KEY) {
@@ -15,14 +13,8 @@ if (!SUPABASE_URL || !SUPABASE_KEY) {
   process.exit(1);
 }
 
-// Sem API_KEY o servidor nao sobe: melhor parado do que aberto na internet.
-if (!API_KEY || API_KEY.length < 32) {
-  console.error(
-    "Defina API_KEY no .env com pelo menos 32 caracteres (veja .env.example). " +
-      "Sem ela, qualquer pessoa leria e gravaria lancamentos."
-  );
-  process.exit(1);
-}
+// ATENCAO: a API nao tem autenticacao. Quem alcancar a URL le e grava
+// lancamentos em nome de qualquer usuario_id.
 
 // Sem login, a API precisa da chave secreta (service_role), que ignora o RLS.
 // Com a chave publica, o banco recusa todo insert.
@@ -49,21 +41,9 @@ function responderErroBanco(res, onde, erro) {
   });
 }
 
-// Compara a chave enviada com a API_KEY em tempo constante (os hashes tem o
-// mesmo tamanho), para nao dar pistas da chave pelo tempo de resposta.
-const HASH_API_KEY = crypto.createHash("sha256").update(API_KEY).digest();
-function exigirChave(req, res, next) {
-  const enviada = req.get("x-api-key") || "";
-  const hash = crypto.createHash("sha256").update(enviada).digest();
-  if (!enviada || !crypto.timingSafeEqual(hash, HASH_API_KEY)) {
-    return res.status(401).json({ erro: "chave_invalida" });
-  }
-  next();
-}
-
 const app = express();
+app.use(express.json());
 
-// Abertas: so dizem se o servico esta de pe, sem nenhum dado.
 app.get("/health", (req, res) => {
   res.status(200).json({ servico: "financas-familia", versao: "1.0.0" });
 });
@@ -75,11 +55,6 @@ app.get("/status", (req, res) => {
     hora: new Date().toISOString(),
   });
 });
-
-// Daqui para baixo, toda rota exige o cabecalho x-api-key.
-// A chave e conferida antes de ler o corpo da requisicao.
-app.use(["/lancamentos", "/transacoes"], exigirChave);
-app.use(express.json());
 
 function converterValor(bruto) {
   if (typeof bruto === "number") return bruto;
