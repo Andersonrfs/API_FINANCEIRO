@@ -10,9 +10,22 @@ Variáveis de ambiente, lidas do arquivo `.env` (modelo em `.env.example`):
 |---|---|---|
 | `SUPABASE_URL` | sim | URL do projeto Supabase |
 | `SUPABASE_KEY` | sim | Chave **secreta** `service_role`. Ela ignora o RLS, por isso fica só no servidor da API, nunca no app ou no celular. Com a chave pública, o servidor sobe com um aviso e todo POST devolve 500. |
-| `PORT` | não | Porta do servidor. Sem ela, 3000. |
+| `API_KEY` | sim | Chave da própria API, com pelo menos 32 caracteres. Veja "Chave de API". |
+| `PORT` | não | Porta do servidor. Sem ela, 3000. O Railway define sozinho. |
 
-Sem `SUPABASE_URL` ou `SUPABASE_KEY`, o servidor não sobe e avisa no console.
+Sem `SUPABASE_URL`, `SUPABASE_KEY` ou uma `API_KEY` de 32 caracteres ou mais, o servidor não sobe e avisa no console.
+
+## Chave de API
+
+`POST /lancamentos` e `GET /transacoes` exigem o cabeçalho:
+
+```
+x-api-key: <API_KEY>
+```
+
+Sem ele, ou com uma chave diferente, a resposta é **401** `{ "erro": "chave_invalida" }`. A chave é conferida antes de ler o corpo da requisição. `/health` e `/status` continuam abertos, porque não mostram nenhum dado.
+
+A chave protege a API como um todo, mas não separa as pessoas: quem tem a chave pode ler e gravar em nome de qualquer `usuario_id`. Entregue a chave só a quem pode ver os dados da família inteira.
 
 ## GET /health
 
@@ -25,11 +38,9 @@ Sem `SUPABASE_URL` ou `SUPABASE_KEY`, o servidor não sobe e avisa no console.
 
 ## POST /lancamentos
 
-### Sem autenticação
+### Quem é o dono
 
-A rota não pede login. O dono do lançamento é o `usuario_id` enviado no corpo, e a API confia nele.
-
-**Atenção:** qualquer pessoa que alcance a API pode gravar em nome de qualquer usuário. Rode a API só numa rede fechada, ou volte a exigir login antes de expô-la na internet.
+A rota não usa o login do Supabase: exige a chave de API, e o dono do lançamento é o `usuario_id` enviado no corpo.
 
 ### Entrada
 
@@ -79,7 +90,7 @@ O lançamento entra com `situacao = 'confirmado'`, o padrão da tabela.
 
 ## GET /transacoes
 
-Lançamentos de uma pessoa num mês, com os totais por tipo. Sem autenticação, como o `POST`.
+Lançamentos de uma pessoa num mês, com os totais por tipo. Exige a chave de API, como o `POST`.
 
 ### Entrada
 
