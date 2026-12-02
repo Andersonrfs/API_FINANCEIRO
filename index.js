@@ -285,14 +285,27 @@ function normalizarNome(nome) {
     .replace(/\s+/g, "_");
 }
 
+// Campos de escolha do Tally (DROPDOWN, MULTIPLE_CHOICE...) mandam o id da
+// opcao em value (["88997da0-..."]) e o texto em options ([{ id, text }]).
+// Devolve o texto da opcao escolhida ("Saída"); outros campos, o value como veio.
+function valorDoCampoTally(campo) {
+  if (!Array.isArray(campo.options)) return campo.value;
+  const ids = Array.isArray(campo.value) ? campo.value : [campo.value];
+  const textos = ids
+    .map((id) => campo.options.find((opcao) => opcao.id === id))
+    .filter(Boolean)
+    .map((opcao) => opcao.text);
+  return textos.length === 1 ? textos[0] : textos.length > 1 ? textos : null;
+}
+
 // Aceita fields como objeto { email: "...", ... } ou como a lista que o Tally
-// manda de verdade: [{ key, label, type, value }, ...], usando o label.
+// manda de verdade: [{ key, label, type, value, options? }, ...], usando o label.
 function lerCamposTally(fields) {
   const campos = {};
   if (Array.isArray(fields)) {
     for (const campo of fields) {
       if (campo && (campo.label || campo.key)) {
-        campos[normalizarNome(campo.label || campo.key)] = campo.value;
+        campos[normalizarNome(campo.label || campo.key)] = valorDoCampoTally(campo);
       }
     }
   } else if (fields && typeof fields === "object") {
@@ -324,6 +337,22 @@ function converterCategoria(bruto) {
   return textoPreenchido(bruto) ? bruto.trim().padStart(2, "0") : null;
 }
 
+// "Saída", "saida", "SAIDA" -> "saida". Outro texto, ou opcao que nao esta
+// em options, -> null. (A rota usa "saida" so quando o formulario nao tem
+// o campo Tipo: o formulario original so tinha gastos.)
+function converterTipo(bruto) {
+  const tipo = typeof bruto === "string" ? normalizarNome(bruto) : null;
+  return tipo === "entrada" || tipo === "saida" ? tipo : null;
+}
+
+// Data do envio no fuso de Brasilia: "2026-12-02T00:52:55Z" -> "2026-12-01"
+// (em Brasilia ainda eram 21:52 do dia 1o).
+function dataEmBrasilia(instante) {
+  const momento = new Date(instante);
+  if (typeof instante !== "string" || isNaN(momento)) return null;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(momento);
+}
+
 // O Tally manda o e-mail; o lancamento precisa do UUID (auth.users).
 // Com a chave service_role, a API consulta o cadastro do Supabase Auth.
 async function buscarUsuarioPorEmail(email) {
@@ -343,20 +372,31 @@ app.post("/webhooks/tally", async (req, res) => {
 
   const submissionId = textoPreenchido(dados.submissionId) ? dados.submissionId.trim() : null;
   const email = textoPreenchido(campos.email) ? campos.email : null;
+  const tipo = "tipo" in campos ? converterTipo(campos.tipo) : "saida";
   const valor = converterValor(campos.valor);
-  const data = converterData(campos.data);
   const descricao = textoPreenchido(campos.descricao) ? campos.descricao.trim() : null;
-  const contaId = converterConta(campos.conta ?? campos.conta_id);
-  const categoriaCodigo = converterCategoria(campos.categoria ?? campos.categoria_codigo);
+
+  // Data: a do formulario, se houver; senao, o dia do envio em Brasilia.
+  const temData = campos.data !== undefined && campos.data !== null && campos.data !== "";
+  const data = temData ? converterData(campos.data) : dataEmBrasilia(dados.createdAt || (req.body || {}).createdAt);
+
+  // Conta e categoria: as do formulario, se houver; senao, o padrao da pessoa.
+  const contaBruta = campos.conta ?? campos.conta_id;
+  const categoriaBruta = campos.categoria ?? campos.categoria_codigo;
+  const contaInformada = contaBruta !== undefined && contaBruta !== null && contaBruta !== "";
+  const categoriaInformada = categoriaBruta !== undefined && categoriaBruta !== null && categoriaBruta !== "";
+  const contaId = contaInformada ? converterConta(contaBruta) : null;
+  const categoriaCodigo = categoriaInformada ? converterCategoria(categoriaBruta) : null;
 
   const invalidos = [];
   if (!submissionId) invalidos.push("submissionId");
   if (!email) invalidos.push("email");
+  if (!tipo) invalidos.push("tipo");
   if (!Number.isFinite(valor) || valor <= 0) invalidos.push("valor");
   if (!data) invalidos.push("data");
   if (!descricao) invalidos.push("descricao");
-  if (!contaId) invalidos.push("conta");
-  if (!categoriaCodigo) invalidos.push("categoria");
+  if (contaInformada && !contaId) invalidos.push("conta");
+  if (categoriaInformada && !categoriaCodigo) invalidos.push("categoria");
   if (invalidos.length > 0) {
     return res.status(400).json({ erro: "campos_invalidos", campos: invalidos });
   }
@@ -367,19 +407,27 @@ app.post("/webhooks/tally", async (req, res) => {
       return res.status(400).json({ erro: "email_desconhecido" });
     }
 
-    // Mesmas regras do POST /lancamentos: conta e categoria da pessoa,
-    // e a categoria precisa ser de saida (todo lancamento do Tally e saida).
+    // Informadas: precisam ser da pessoa (como no POST /lancamentos).
+    // Nao informadas: a primeira conta da pessoa (menor id) e a primeira
+    // categoria dela do mesmo tipo (menor codigo).
+    const buscaConta = supabase.from("contas").select("id").eq("user_id", usuarioId);
+    const buscaCategoria = supabase.from("categorias").select("codigo, tipo").eq("user_id", usuarioId);
     const [conta, categoria] = await Promise.all([
-      supabase.from("contas").select("id").eq("id", contaId).eq("user_id", usuarioId).maybeSingle(),
-      supabase
-        .from("categorias")
-        .select("tipo")
-        .eq("codigo", categoriaCodigo)
-        .eq("user_id", usuarioId)
-        .maybeSingle(),
+      contaInformada
+        ? buscaConta.eq("id", contaId).maybeSingle()
+        : buscaConta.order("id", { ascending: true }).limit(1).maybeSingle(),
+      categoriaInformada
+        ? buscaCategoria.eq("codigo", categoriaCodigo).maybeSingle()
+        : buscaCategoria.eq("tipo", tipo).order("codigo", { ascending: true }).limit(1).maybeSingle(),
     ]);
     if (conta.error || categoria.error) {
       return responderErroBanco(res, "POST /webhooks/tally: conta/categoria", conta.error || categoria.error);
+    }
+    if (!contaInformada && !conta.data) {
+      return res.status(400).json({ erro: "pessoa_sem_conta" });
+    }
+    if (!categoriaInformada && !categoria.data) {
+      return res.status(400).json({ erro: "pessoa_sem_categoria_do_tipo", tipo });
     }
     const daPessoa = [];
     if (!conta.data) daPessoa.push("conta");
@@ -387,7 +435,7 @@ app.post("/webhooks/tally", async (req, res) => {
     if (daPessoa.length > 0) {
       return res.status(400).json({ erro: "campos_invalidos", campos: daPessoa });
     }
-    if (categoria.data.tipo !== "saida") {
+    if (categoria.data.tipo !== tipo) {
       return res.status(400).json({ erro: "tipo_diferente_da_categoria", tipo_da_categoria: categoria.data.tipo });
     }
 
@@ -399,9 +447,9 @@ app.post("/webhooks/tally", async (req, res) => {
       .upsert(
         {
           user_id: usuarioId,
-          conta_id: contaId,
-          categoria_codigo: categoriaCodigo,
-          tipo: "saida",
+          conta_id: conta.data.id,
+          categoria_codigo: categoria.data.codigo,
+          tipo,
           valor: Math.round(valor * 100) / 100,
           data,
           descricao,
