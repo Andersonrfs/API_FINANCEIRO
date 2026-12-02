@@ -11,6 +11,7 @@ Variáveis de ambiente, lidas do arquivo `.env` (modelo em `.env.example`):
 | `SUPABASE_URL` | sim | URL do projeto Supabase |
 | `SUPABASE_KEY` | sim | Chave **secreta** `service_role`. Ela ignora o RLS, por isso fica só no servidor da API, nunca no app ou no celular. Com a chave pública, o servidor sobe com um aviso e todo POST devolve 500. |
 | `PORT` | não | Porta do servidor. Sem ela, 3000. O Railway define sozinho. |
+| `TALLY_EMAIL` | não | E-mail da pessoa que recebe todos os envios do Tally. Sem ela, `claudia@exemplo.com.br`. |
 
 Sem `SUPABASE_URL` ou `SUPABASE_KEY`, o servidor não sobe e avisa no console.
 
@@ -135,7 +136,7 @@ Formulário atual ("Lançamentos Financeiros"):
 
 | Rótulo no Tally | Tipo no Tally | Exemplo | Vira |
 |---|---|---|---|
-| `Email` | `INPUT_EMAIL` | `"claudia@exemplo.com.br"` | `user_id`, achado no Supabase Auth pelo e-mail |
+| `Email` | `INPUT_EMAIL` | qualquer um | **ignorado**: todo envio é gravado em nome da pessoa de `TALLY_EMAIL` (padrão: `claudia@exemplo.com.br`) |
 | `Tipo` | `DROPDOWN` | `["88997da0-…"]` → `"Saída"` | `tipo` = `saida` (ou `entrada`) |
 | `Valor` | `INPUT_NUMBER` | `555.55` | `valor`. Também aceita texto como `"1.250,80"`. |
 | `Descrição` | `INPUT_TEXT` | `"Barril de chopp"` | `descricao` |
@@ -160,7 +161,7 @@ A gravação é um único `insert ... on conflict (submissao_tally) do nothing` 
 | Gravado | **201** `{ "duplicado": false, "lancamento_id": 1108 }` |
 | `submissionId` já gravado antes (reenvio) | **201** `{ "duplicado": true }`, e nada é gravado |
 | Campo ausente ou fora do formato, ou `Tipo` com opção desconhecida | **400** `{ "erro": "campos_invalidos", "campos": [...] }` |
-| E-mail que não é de ninguém cadastrado | **400** `{ "erro": "email_desconhecido" }` |
+| `TALLY_EMAIL` não é de ninguém cadastrado (erro de configuração) | **500** `{ "erro": "configuracao_invalida", "mensagem": "..." }` |
 | Conta ou categoria de outra pessoa | **400** `{ "erro": "campos_invalidos", "campos": ["conta", "categoria"] }` |
 | `Categoria` informada de outro tipo | **400** `{ "erro": "tipo_diferente_da_categoria", "tipo_da_categoria": "..." }` |
 | Pessoa sem conta, ou sem categoria do tipo (padrão) | **400** `{ "erro": "pessoa_sem_conta" }` ou `{ "erro": "pessoa_sem_categoria_do_tipo" }` |

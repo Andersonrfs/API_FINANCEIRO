@@ -8,6 +8,10 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_KEY;
 const PORT = process.env.PORT || 3000;
 
+// Todo envio do Tally e gravado em nome desta pessoa, qualquer que seja o
+// e-mail digitado no formulario. Troque pela variavel TALLY_EMAIL.
+const TALLY_EMAIL = (process.env.TALLY_EMAIL || "claudia@exemplo.com.br").trim().toLowerCase();
+
 if (!SUPABASE_URL || !SUPABASE_KEY) {
   console.error("Defina SUPABASE_URL e SUPABASE_KEY no .env (veja .env.example).");
   process.exit(1);
@@ -371,7 +375,8 @@ app.post("/webhooks/tally", async (req, res) => {
   const campos = lerCamposTally(dados.fields);
 
   const submissionId = textoPreenchido(dados.submissionId) ? dados.submissionId.trim() : null;
-  const email = textoPreenchido(campos.email) ? campos.email : null;
+  // O e-mail do formulario e ignorado: o dono e sempre a pessoa de TALLY_EMAIL.
+  const email = TALLY_EMAIL;
   const tipo = "tipo" in campos ? converterTipo(campos.tipo) : "saida";
   const valor = converterValor(campos.valor);
   const descricao = textoPreenchido(campos.descricao) ? campos.descricao.trim() : null;
@@ -390,7 +395,6 @@ app.post("/webhooks/tally", async (req, res) => {
 
   const invalidos = [];
   if (!submissionId) invalidos.push("submissionId");
-  if (!email) invalidos.push("email");
   if (!tipo) invalidos.push("tipo");
   if (!Number.isFinite(valor) || valor <= 0) invalidos.push("valor");
   if (!data) invalidos.push("data");
@@ -404,7 +408,12 @@ app.post("/webhooks/tally", async (req, res) => {
   try {
     const usuarioId = await buscarUsuarioPorEmail(email);
     if (!usuarioId) {
-      return res.status(400).json({ erro: "email_desconhecido" });
+      // Configuracao errada do servidor, nao do envio: 500 para o Tally tentar de novo.
+      console.error(`[POST /webhooks/tally] TALLY_EMAIL nao e de nenhum usuario: ${TALLY_EMAIL}`);
+      return res.status(500).json({
+        erro: "configuracao_invalida",
+        mensagem: "O usuario configurado para receber os envios do Tally nao existe.",
+      });
     }
 
     // Informadas: precisam ser da pessoa (como no POST /lancamentos).
