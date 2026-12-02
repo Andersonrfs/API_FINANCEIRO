@@ -270,6 +270,158 @@ app.get("/transacoes", async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Webhook do Tally
+// ---------------------------------------------------------------------------
+
+// "Descrição" -> "descricao", "E-mail" -> "email", "Conta ID" -> "conta_id"
+function normalizarNome(nome) {
+  return String(nome)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036F]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_\s]/g, "")
+    .trim()
+    .replace(/\s+/g, "_");
+}
+
+// Aceita fields como objeto { email: "...", ... } ou como a lista que o Tally
+// manda de verdade: [{ key, label, type, value }, ...], usando o label.
+function lerCamposTally(fields) {
+  const campos = {};
+  if (Array.isArray(fields)) {
+    for (const campo of fields) {
+      if (campo && (campo.label || campo.key)) {
+        campos[normalizarNome(campo.label || campo.key)] = campo.value;
+      }
+    }
+  } else if (fields && typeof fields === "object") {
+    for (const [nome, valor] of Object.entries(fields)) {
+      campos[normalizarNome(nome)] = valor;
+    }
+  }
+  return campos;
+}
+
+// "05/05/2025" -> "2025-05-05". Tambem aceita "2025-05-05", que e o formato
+// dos campos de data do Tally. Devolve null se a data nao existir.
+function converterData(texto) {
+  if (typeof texto !== "string") return null;
+  const limpo = texto.trim();
+  const br = limpo.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  const iso = br ? `${br[3]}-${br[2]}-${br[1]}` : limpo;
+  return dataValida(iso) ? iso : null;
+}
+
+// Conta: numero inteiro (1 ou "1"). Categoria: codigo ("05"); um numero
+// como 5 vira "05".
+function converterConta(bruto) {
+  const numero = typeof bruto === "string" && /^\d+$/.test(bruto.trim()) ? Number(bruto) : bruto;
+  return Number.isInteger(numero) && numero > 0 ? numero : null;
+}
+function converterCategoria(bruto) {
+  if (Number.isInteger(bruto) && bruto >= 0) return String(bruto).padStart(2, "0");
+  return textoPreenchido(bruto) ? bruto.trim().padStart(2, "0") : null;
+}
+
+// O Tally manda o e-mail; o lancamento precisa do UUID (auth.users).
+// Com a chave service_role, a API consulta o cadastro do Supabase Auth.
+async function buscarUsuarioPorEmail(email) {
+  const procurado = email.trim().toLowerCase();
+  for (let pagina = 1; ; pagina++) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page: pagina, perPage: 1000 });
+    if (error) throw error;
+    const achado = data.users.find((u) => (u.email || "").toLowerCase() === procurado);
+    if (achado) return achado.id;
+    if (data.users.length < 1000) return null;
+  }
+}
+
+app.post("/webhooks/tally", async (req, res) => {
+  const dados = (req.body && req.body.data) || {};
+  const campos = lerCamposTally(dados.fields);
+
+  const submissionId = textoPreenchido(dados.submissionId) ? dados.submissionId.trim() : null;
+  const email = textoPreenchido(campos.email) ? campos.email : null;
+  const valor = converterValor(campos.valor);
+  const data = converterData(campos.data);
+  const descricao = textoPreenchido(campos.descricao) ? campos.descricao.trim() : null;
+  const contaId = converterConta(campos.conta ?? campos.conta_id);
+  const categoriaCodigo = converterCategoria(campos.categoria ?? campos.categoria_codigo);
+
+  const invalidos = [];
+  if (!submissionId) invalidos.push("submissionId");
+  if (!email) invalidos.push("email");
+  if (!Number.isFinite(valor) || valor <= 0) invalidos.push("valor");
+  if (!data) invalidos.push("data");
+  if (!descricao) invalidos.push("descricao");
+  if (!contaId) invalidos.push("conta");
+  if (!categoriaCodigo) invalidos.push("categoria");
+  if (invalidos.length > 0) {
+    return res.status(400).json({ erro: "campos_invalidos", campos: invalidos });
+  }
+
+  try {
+    const usuarioId = await buscarUsuarioPorEmail(email);
+    if (!usuarioId) {
+      return res.status(400).json({ erro: "email_desconhecido" });
+    }
+
+    // Mesmas regras do POST /lancamentos: conta e categoria da pessoa,
+    // e a categoria precisa ser de saida (todo lancamento do Tally e saida).
+    const [conta, categoria] = await Promise.all([
+      supabase.from("contas").select("id").eq("id", contaId).eq("user_id", usuarioId).maybeSingle(),
+      supabase
+        .from("categorias")
+        .select("tipo")
+        .eq("codigo", categoriaCodigo)
+        .eq("user_id", usuarioId)
+        .maybeSingle(),
+    ]);
+    if (conta.error || categoria.error) {
+      return responderErroBanco(res, "POST /webhooks/tally: conta/categoria", conta.error || categoria.error);
+    }
+    const daPessoa = [];
+    if (!conta.data) daPessoa.push("conta");
+    if (!categoria.data) daPessoa.push("categoria");
+    if (daPessoa.length > 0) {
+      return res.status(400).json({ erro: "campos_invalidos", campos: daPessoa });
+    }
+    if (categoria.data.tipo !== "saida") {
+      return res.status(400).json({ erro: "tipo_diferente_da_categoria", tipo_da_categoria: categoria.data.tipo });
+    }
+
+    // Um comando so: insert ... on conflict (submissao_tally) do nothing.
+    // Se o submissionId ja existe, o banco nao insere e nao devolve linha.
+    // Nada de select antes: dois reenvios ao mesmo tempo nao viram dois lancamentos.
+    const { data: inseridos, error } = await supabase
+      .from("lancamentos")
+      .upsert(
+        {
+          user_id: usuarioId,
+          conta_id: contaId,
+          categoria_codigo: categoriaCodigo,
+          tipo: "saida",
+          valor: Math.round(valor * 100) / 100,
+          data,
+          descricao,
+          submissao_tally: submissionId,
+        },
+        { onConflict: "submissao_tally", ignoreDuplicates: true }
+      )
+      .select("id");
+
+    if (error) return responderErroBanco(res, "POST /webhooks/tally: upsert", error);
+
+    if (inseridos.length === 0) {
+      return res.status(201).json({ duplicado: true });
+    }
+    res.status(201).json({ duplicado: false, lancamento_id: inseridos[0].id });
+  } catch (falha) {
+    return responderErroBanco(res, "POST /webhooks/tally: excecao", falha);
+  }
+});
+
 // JSON malformado no corpo: responde em JSON em vez da pagina HTML padrao
 app.use((err, req, res, next) => {
   if (err.type === "entity.parse.failed") {

@@ -121,6 +121,48 @@ Lançamentos de uma pessoa num mês, com os totais por tipo. Sem autenticação,
 | `mes` ou `usuario_id` ausente ou fora do formato | **400** `{ "erro": "parametros_invalidos", "campos": [...], "exemplo": "..." }` |
 | O Supabase devolveu erro ou não respondeu | **500** `{ "erro": "erro_no_banco", "mensagem": "..." }` |
 
+## POST /webhooks/tally
+
+Recebe as respostas do formulário do Tally e grava cada uma como lançamento de **saída**. Sem autenticação, como as outras rotas.
+
+### Entrada
+
+O Tally manda `data.submissionId` e `data.fields`. A rota aceita `fields` como objeto ou como a lista que o Tally envia (`[{ "label": "E-mail", "value": "..." }, ...]`). Os nomes dos campos são comparados sem acento, sem maiúsculas e sem sinais: `E-mail`, `email` e `EMAIL` valem o mesmo.
+
+```json
+{ "data": { "submissionId": "sub_7f3a9c12", "fields": {
+  "email": "claudia@exemplo.com.br", "valor": "1.250,80", "data": "05/05/2025",
+  "descricao": "mercado do mes", "conta": 1, "categoria": "05" } } }
+```
+
+| Campo | Regra | Coluna |
+|---|---|---|
+| `submissionId` | Texto não vazio | `submissao_tally` (com restrição única) |
+| `email` | E-mail de uma pessoa cadastrada no Supabase Auth | `user_id` |
+| `valor` | Como no `POST /lancamentos`: `"1.250,80"` vira `1250.80` | `valor` |
+| `data` | `DD/MM/AAAA` ou `AAAA-MM-DD`, com data que existe: `"05/05/2025"` vira `2025-05-05` | `data` |
+| `descricao` | Texto não vazio | `descricao` |
+| `conta` (ou `conta_id`) | Inteiro de uma conta da pessoa | `conta_id` |
+| `categoria` (ou `categoria_codigo`) | Código de uma categoria de **saída** da pessoa. `5` vira `"05"`. | `categoria_codigo` |
+
+### Sem duplicar
+
+A gravação é um único `insert ... on conflict (submissao_tally) do nothing` (o `upsert` do supabase-js com `onConflict` e `ignoreDuplicates`). Não há consulta antes do insert: quem garante que o mesmo `submissionId` não vira dois lançamentos é a restrição única do banco, mesmo com dois envios ao mesmo tempo.
+
+### Saída
+
+| Situação | Resposta |
+|---|---|
+| Gravado | **201** `{ "duplicado": false, "lancamento_id": 1108 }` |
+| `submissionId` já gravado antes (reenvio) | **201** `{ "duplicado": true }`, e nada é gravado |
+| Campo ausente ou fora do formato | **400** `{ "erro": "campos_invalidos", "campos": [...] }` |
+| E-mail que não é de ninguém cadastrado | **400** `{ "erro": "email_desconhecido" }` |
+| Conta ou categoria de outra pessoa | **400** `{ "erro": "campos_invalidos", "campos": ["conta", "categoria"] }` |
+| Categoria de entrada | **400** `{ "erro": "tipo_diferente_da_categoria", "tipo_da_categoria": "entrada" }` |
+| Erro do banco | **500** `{ "erro": "erro_no_banco", "mensagem": "..." }` |
+
+A coluna e a restrição foram criadas por `supabase/06_submissao_tally.sql`, no projeto do app.
+
 ## Erros do banco
 
 Nenhuma resposta 500 repete a mensagem do Supabase. O detalhe (tabela, permissão, SQL) vai só para o log do servidor, com a rota onde aconteceu.
